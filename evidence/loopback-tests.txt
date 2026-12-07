@@ -1,0 +1,17 @@
+test_backfill_beyond_overlap_does_not_move_checkpoint (test_relay.EndToEnd.test_backfill_beyond_overlap_does_not_move_checkpoint) ... ok
+test_bad_cursor_refused (test_relay.EndToEnd.test_bad_cursor_refused) ... ok
+test_failed_delivery_then_restart_keeps_same_id (test_relay.EndToEnd.test_failed_delivery_then_restart_keeps_same_id) ... ok
+test_graphql_pagination_late_lookup_and_dedup (test_relay.EndToEnd.test_graphql_pagination_late_lookup_and_dedup) ... ok
+test_hard_exit_after_ack_replays_identical_body_and_id (test_relay.EndToEnd.test_hard_exit_after_ack_replays_identical_body_and_id) ... ok
+test_no_redirect_followed (test_relay.EndToEnd.test_no_redirect_followed) ... ok
+test_only_head_item_retried_on_refusal (test_relay.EndToEnd.test_only_head_item_retried_on_refusal) ... ok
+test_partial_read_does_not_advance (test_relay.EndToEnd.test_partial_read_does_not_advance) ... ok
+test_same_id_changed_payload_is_refused (test_relay.EndToEnd.test_same_id_changed_payload_is_refused) ... ok
+test_wrong_address_refused (test_relay.EndToEnd.test_wrong_address_refused) ... ok
+test_loopback_only_and_no_credentials (test_relay.Policy.test_loopback_only_and_no_credentials) ... ok
+test_public_source_only_shellnet (test_relay.Policy.test_public_source_only_shellnet) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 2.253s
+
+OK

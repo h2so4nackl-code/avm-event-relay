@@ -1,2 +1,56 @@
-# avm-event-relay
-Relay indexed AVM events to a local webhook with durable retries.
+# AVM Event Relay v0.1.0
+
+A Python 3.10+ poll/stage/drain utility. It reads AVM events from a Block
+Manager and delivers each event to a loopback HTTP webhook. It needs no
+wallet or key. One SQLite database represents one source, DApp/account,
+event name and webhook; choose a fresh database for a different stream.
+
+    python3 relay.py state.db init --source https://shellnet.ackinacki.org/graphql \
+      --sink http://127.0.0.1:8080/events --address '<dapp_id>:<account_id>' \
+      --event wallet.callback --from 1796436970 --overlap 120
+    python3 relay.py state.db poll --through 1796437050
+    python3 relay.py state.db drain --limit 20
+    python3 relay.py state.db status
+
+Replace the address and times with the exact source you intend. The time
+range is inclusive and must be bounded. For testing, the GraphQL source
+can also be an explicit HTTP loopback literal. The webhook accepts only
+literal loopback HTTP, with no redirects, proxies, credentials, or
+external hosts. Run from a directory where only the intended user can
+read the database. Do not mix streams or edit checkpoint files by hand.
+
+## What survives a restart
+
+- Poll validates the page order, identity, scope and range. It writes the
+  whole bounded scan and its time checkpoint in one SQLite transaction.
+  A partial fetch or conflicting duplicate is not checkpointed.
+- Drain claims the oldest pending event. An HTTP error stops the batch,
+  leaving that event pending. Acknowledgment (HTTP 2xx) is recorded
+  durably. A crash or timeout **after the receiver accepted but before
+  local commit** can cause a repeat. The receiver must persist/deduplicate
+  the stable Idempotency-Key atomically with its effect. This is
+  at-least-once delivery for staged events, not exactly-once.
+- A repeated poll rescans the configured overlap and can discover events
+  indexed late. A later-indexed event can arrive out of chronological
+  order. Late events outside that overlap require a deliberate backfill:
+
+      python3 relay.py state.db backfill --from 1796436970 --through 1796437000
+
+  Backfill does not move the primary checkpoint; it shares deduplication
+  with ordinary polls. It does not prove a missing event never existed.
+  This runner does not attest finality, and the checkpoint is not a
+  completeness watermark. See the [SDK event paging notes](https://github.com/gosh-sh/avm-sdk/blob/072352bac1c682505625d60ed6b92ce6618db63c/docs/network.md#read-accounts-and-events).
+
+No background processes or polling schedule are started by these commands.
+Run another poll and drain when appropriate. If the bounded page limit
+is reached, shorten the time range; no progress is committed for that
+window. There is no automatic outbox pruning in v0.1.
+
+## Test
+
+    python3 -m unittest discover -s tests -v
+
+The test suite uses real loopback HTTP, including a refused request,
+pagination failure, late events, and a hard process exit after a 2xx.
+The public Shellnet read attempted in this environment returned HTTP
+403; live compatibility is not claimed. No external webhook was used.
