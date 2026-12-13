@@ -1,4 +1,4 @@
-# AVM Event Relay v0.1.0
+# AVM Event Relay v1.21.0
 
 A Python 3.10+ poll/stage/drain utility. It reads AVM events from a Block
 Manager and delivers each event to a loopback HTTP webhook. It needs no
@@ -44,7 +44,27 @@ read the database. Do not mix streams or edit checkpoint files by hand.
 No background processes or polling schedule are started by these commands.
 Run another poll and drain when appropriate. If the bounded page limit
 is reached, shorten the time range; no progress is committed for that
-window. There is no automatic outbox pruning in v0.1.
+window. There is no automatic outbox pruning.
+
+## Read-only backlog diagnosis
+
+    python3 relay.py state.db inspect --limit 20
+    python3 relay.py --version
+
+Run `inspect` without any network access to see which staged event will be
+delivered next, how much is queued, and any recorded delivery failures for
+the oldest pending events. The sample is ordered by staging order, capped
+at 100, and includes IDs but no event payloads, endpoints or wallet details.
+`source_kind` distinguishes Shellnet configuration from a local fixture; it
+does not authenticate the provenance of any event.
+
+A caught HTTP error or connection failure increments a counter for that
+event without marking it delivered or skipping it. Older databases may
+lack this history. A zero counter means **no failure was recorded**, not
+that no attempt occurred: crashes and earlier-version attempts are not
+counted. An HTTP timeout does not prove the receiver had no effect. Fix
+the loopback receiver and run `drain` again; the ID remains the same. No
+automated retry policy, skip or pruning is introduced.
 
 ## Test
 

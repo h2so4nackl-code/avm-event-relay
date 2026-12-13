@@ -100,6 +100,63 @@ class EndToEnd(unittest.TestCase):
         return self.cli("init", "--source", self.h.origin+"/graphql", "--sink", self.h.origin+sink,
                         "--address", D+":"+A, "--event", NAME, "--from", "100", "--overlap", "15")
 
+    def test_inspect_bounds_redacts_and_does_not_connect_or_write(self):
+        self.start()
+        self.h.events = [event(1,105), event(2,106)]
+        self.cli("poll","--through","110")
+        before = self.db.read_bytes()
+        windows_before = self.h.windows.copy()
+        observed = self.cli("inspect","--limit","1")
+        self.assertEqual(observed["source_kind"],"local-fixture")
+        self.assertEqual((observed["through"], observed["pending"]), (110,2))
+        self.assertTrue(observed["sample_truncated"])
+        head, = observed["pending_sample"]
+        self.assertEqual(observed["next_delivery"],head["event_id"])
+        self.assertEqual(head["recorded_http_failures"],0)
+        self.assertIsNone(head["last_failure"])
+        self.assertNotIn(self.h.origin, json.dumps(observed))
+        self.assertNotIn("fields", json.dumps(observed))
+        self.assertEqual(self.h.windows,windows_before)
+        self.assertFalse(self.h.requests)
+        self.assertEqual(before,self.db.read_bytes())
+        self.assertIn("invalid inspect limit",self.cli("inspect","--limit","101",status=2))
+        self.assertIn("invalid inspect limit",self.cli("inspect","--limit","0",status=2))
+
+    def test_inspect_failure_count_survives_restart_and_moves_head_on_ack(self):
+        self.start()
+        self.h.events = [event(1,105), event(2,106)]
+        self.cli("poll","--through","110")
+        self.h.failures = 2
+        for expected in (1, 2):
+            self.assertIn("HTTP 503",self.cli("drain",status=2))
+            observed = self.cli("inspect")
+            head, untouched = observed["pending_sample"]
+            self.assertEqual(head["recorded_http_failures"],expected)
+            self.assertEqual(head["last_failure"]["reason"],"HTTP 503")
+            self.assertGreater(head["last_failure"]["unix_time"],0)
+            self.assertEqual(untouched["recorded_http_failures"],0)
+        self.assertEqual(self.cli("drain","--limit","1")["delivered"],1)
+        self.assertEqual(self.cli("inspect")["next_delivery"],untouched["event_id"])
+        self.assertEqual(self.h.requests[0],self.h.requests[1])
+        self.assertEqual(self.h.requests[1],self.h.requests[2])
+
+    def test_inspect_readonly_empty_and_missing(self):
+        self.assertIn("not initialized",self.cli("inspect",status=2))
+        self.assertFalse(self.db.exists())
+        self.start()
+        result = self.cli("inspect")
+        self.assertIsNone(result["next_delivery"])
+        self.assertEqual(result["pending_sample"],[])
+        self.assertFalse(result["sample_truncated"])
+
+    def test_inspect_marks_public_source_configuration_without_polling(self):
+        self.cli("init", "--source", "https://shellnet.ackinacki.org/graphql",
+                 "--sink", self.h.origin+"/sink", "--address", D+":"+A,
+                 "--event", NAME, "--from", "100")
+        self.assertEqual(self.cli("inspect")["source_kind"],"shellnet")
+        self.assertEqual(self.h.windows,[])
+        self.assertFalse(self.h.requests)
+
     def test_graphql_pagination_late_lookup_and_dedup(self):
         self.start()
         self.h.events = [event(1,105), event(3,119)]
@@ -167,6 +224,7 @@ class EndToEnd(unittest.TestCase):
               "Store(Path(sys.argv[1])).drain(1,lambda: os._exit(79))",str(self.db)],
               cwd=ROOT, timeout=12, capture_output=True)
         self.assertEqual(proc.returncode,79,proc.stderr)
+        self.assertEqual(self.cli("inspect")["pending_sample"][0]["recorded_http_failures"],0)
         self.assertEqual(self.cli("status")["pending"],1)
         self.assertEqual(self.cli("drain")["delivered"],1)
         self.assertEqual(self.h.requests[0],self.h.requests[1])

@@ -8,10 +8,12 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+VERSION = "1.21.0"
 PUBLIC = "https://shellnet.ackinacki.org/graphql"
 HEX = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}")
@@ -178,10 +180,11 @@ def scan(plan, lo, hi, get=post):
 
 
 class Store:
-    def __init__(self, path, create=False):
+    def __init__(self, path, create=False, read_only=False):
         if not create:
             require(path.is_file(), "database not initialized")
-        self.db = sqlite3.connect(path, isolation_level=None, timeout=12)
+        database = path.resolve().as_uri() + "?mode=ro" if read_only else path
+        self.db = sqlite3.connect(database, uri=read_only, isolation_level=None, timeout=12)
         self.db.row_factory = sqlite3.Row
         if create:
             self.db.executescript("""
@@ -193,7 +196,8 @@ class Store:
               delivered INTEGER NOT NULL DEFAULT 0 CHECK(delivered IN (0,1))
             );
             """)
-        self.db.execute("PRAGMA synchronous=FULL")
+        if not read_only:
+            self.db.execute("PRAGMA synchronous=FULL")
 
     def initialize(self, plan):
         self.db.execute("INSERT INTO stream VALUES(1,?,?)", (canonical(plan), plan["start"]-1))
@@ -251,16 +255,58 @@ class Store:
                 if item is None:
                     self.db.execute("COMMIT")
                     break
-                post(sink, item["payload"].encode(), {"Idempotency-Key": item["event_id"]}, response=False)
+                try:
+                    post(sink, item["payload"].encode(), {"Idempotency-Key": item["event_id"]}, response=False)
+                except HttpFailure as error:
+                    self.record_http_failure(item["event_id"], error)
+                    self.db.execute("COMMIT")
+                    raise
                 if after_http:
                     after_http()
                 self.db.execute("UPDATE outbox SET delivered=1 WHERE ordinal=?", (item["ordinal"],))
                 self.db.execute("COMMIT")
             except BaseException:
-                self.db.execute("ROLLBACK")
+                if self.db.in_transaction:
+                    self.db.execute("ROLLBACK")
                 raise
             count += 1
         return {"delivered_now": count, **self.status()}
+
+    def record_http_failure(self, event_id, error):
+        # Created lazily; existing v0.1.0 databases remain usable without
+        # an upfront schema migration. No response payload is recorded.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS observed_delivery_failures (
+            event_id TEXT PRIMARY KEY, occurrences INTEGER NOT NULL,
+            last_reason TEXT NOT NULL, last_seen_unix INTEGER NOT NULL
+        )""")
+        self.db.execute("""INSERT INTO observed_delivery_failures VALUES (?, 1, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET occurrences=occurrences+1,
+            last_reason=excluded.last_reason, last_seen_unix=excluded.last_seen_unix""",
+            (event_id, str(error), int(time.time())))
+
+    def inspect(self, limit):
+        # A single read transaction ties queue data to its checkpoint.
+        self.db.execute("BEGIN")
+        try:
+            plan, _ = self.current()
+            status = self.status()
+            table = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='observed_delivery_failures'").fetchone()
+            failure_columns = ("f.occurrences, f.last_reason, f.last_seen_unix" if table
+                               else "NULL AS occurrences, NULL AS last_reason, NULL AS last_seen_unix")
+            failures_join = ("LEFT JOIN observed_delivery_failures f ON f.event_id=o.event_id " if table else "")
+            rows = self.db.execute(f"SELECT o.event_id, {failure_columns} FROM outbox o "
+                f"{failures_join}WHERE o.delivered=0 ORDER BY o.ordinal LIMIT ?", (limit,))
+            pending = [{"event_id": row["event_id"], "recorded_http_failures": row["occurrences"] or 0,
+                        "last_failure": ({"reason": row["last_reason"], "unix_time": row["last_seen_unix"]}
+                                         if row["occurrences"] else None)} for row in rows]
+            return {"schema": 1, **status, "source_kind": plan["chain"],
+                    "next_delivery": pending[0]["event_id"] if pending else None,
+                    "pending_sample": pending, "sample_truncated": status["pending"] > len(pending),
+                    "coverage": "local outbox only; no network, finality or completeness check",
+                    "failure_coverage": "only caught HTTP failures recorded by v1.21.0 or later"}
+        finally:
+            self.db.execute("ROLLBACK")
 
     def status(self):
         _, mark = self.current()
@@ -270,6 +316,7 @@ class Store:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("database", type=Path)
     sub = parser.add_subparsers(dest="action", required=True)
     i = sub.add_parser("init")
@@ -285,6 +332,8 @@ def main():
     d = sub.add_parser("drain")
     d.add_argument("--limit", type=int, default=20)
     sub.add_parser("status")
+    inspect = sub.add_parser("inspect", help="read-only backlog and observed HTTP failures")
+    inspect.add_argument("--limit", type=int, default=20)
     args = parser.parse_args()
     db = None
     try:
@@ -295,11 +344,13 @@ def main():
             db.initialize(plan)
             result = db.status()
         else:
-            db = Store(args.database)
+            db = Store(args.database, read_only=args.action in ("status", "inspect"))
             if args.action in ("poll", "backfill"):
                 result = db.poll(args.through, getattr(args, "backfill", None))
             elif args.action == "drain":
                 result = db.drain(int_range(args.limit, 1, 100, "drain limit"))
+            elif args.action == "inspect":
+                result = db.inspect(int_range(args.limit, 1, 100, "inspect limit"))
             else:
                 result = db.status()
         print(json.dumps(result, indent=2, sort_keys=True))
