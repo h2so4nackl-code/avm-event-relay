@@ -100,6 +100,26 @@ class EndToEnd(unittest.TestCase):
         return self.cli("init", "--source", self.h.origin+"/graphql", "--sink", self.h.origin+sink,
                         "--address", D+":"+A, "--event", NAME, "--from", "100", "--overlap", "15")
 
+    def test_gate_counts_only_pending_and_never_touches_receiver(self):
+        self.start()
+        self.h.events=[event(1,105),event(2,106)]
+        self.cli("poll","--through","110")
+        opts=["gate","--max-pending","2","--max-failed-pending","0"]
+        self.assertEqual(self.cli(*opts)["status"],"within_budget")
+        self.h.failures=1
+        self.cli("drain",status=2)
+        before=self.db.read_bytes()
+        windows,requests=self.h.windows.copy(),self.h.requests.copy()
+        p=subprocess.run([sys.executable,str(ROOT/"relay.py"),str(self.db),*opts],
+                         capture_output=True,text=True,timeout=15)
+        self.assertEqual(p.returncode,1,p.stderr)
+        self.assertEqual(json.loads(p.stdout)["breached"],["max_failed_pending"])
+        self.assertEqual(self.db.read_bytes(),before)
+        self.assertEqual((self.h.windows,self.h.requests),(windows,requests))
+        self.cli("drain","--limit","1")
+        self.assertEqual(self.cli(*opts)["pending_with_recorded_http_failures"],0)
+        self.assertIn("invalid pending budget",self.cli("gate","--max-pending","-1",status=2))
+
     def test_inspect_bounds_redacts_and_does_not_connect_or_write(self):
         self.start()
         self.h.events = [event(1,105), event(2,106)]

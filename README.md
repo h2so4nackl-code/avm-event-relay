@@ -1,4 +1,4 @@
-# AVM Event Relay v1.21.0
+# AVM Event Relay v3.0.0
 
 A Python 3.10+ poll/stage/drain utility. It reads AVM events from a Block
 Manager and delivers each event to a loopback HTTP webhook. It needs no
@@ -65,6 +65,17 @@ that no attempt occurred: crashes and earlier-version attempts are not
 counted. An HTTP timeout does not prove the receiver had no effect. Fix
 the loopback receiver and run `drain` again; the ID remains the same. No
 automated retry policy, skip or pruning is introduced.
+
+## Check a backlog budget without delivering events
+
+    python3 relay.py state.db gate --max-pending 50 --max-failed-pending 0
+
+Exit 0 when both supplied limits are met, 1 when a threshold is exceeded,
+and 2 for invalid input or unreadable state. Limits are inclusive.
+The optional failure threshold counts pending events with a recorded
+HTTP failure, not attempts or previously delivered events. The command
+reads one SQLite snapshot, does not contact the receiver, and neither
+drains nor reschedules events.
 
 ## Test
 

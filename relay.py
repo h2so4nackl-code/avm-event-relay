@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "1.21.0"
+VERSION = "3.0.0"
 PUBLIC = "https://shellnet.ackinacki.org/graphql"
 HEX = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}")
@@ -308,6 +308,31 @@ class Store:
         finally:
             self.db.execute("ROLLBACK")
 
+    def gate(self, max_pending, max_failed):
+        max_pending = int_range(max_pending, 0, 2**31-1, "pending budget")
+        if max_failed is not None:
+            max_failed = int_range(max_failed, 0, 2**31-1, "failed pending budget")
+        self.db.execute("BEGIN")
+        try:
+            status = self.status()
+            table = self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                "AND name='observed_delivery_failures'").fetchone()
+            failed = self.db.execute("""SELECT count(*) FROM outbox o
+                JOIN observed_delivery_failures f ON f.event_id=o.event_id
+                WHERE o.delivered=0 AND f.occurrences>0""").fetchone()[0] if table else 0
+            breached = []
+            if status["pending"] > max_pending:
+                breached.append("max_pending")
+            if max_failed is not None and failed > max_failed:
+                breached.append("max_failed_pending")
+            return {"schema":1, **status, "pending_with_recorded_http_failures":failed,
+                    "limits":{"max_pending":max_pending,"max_failed_pending":max_failed},
+                    "status":"over_budget" if breached else "within_budget",
+                    "breached":breached,
+                    "scope":"local outbox only; unrecorded attempts and receiver state unknown"}
+        finally:
+            self.db.execute("ROLLBACK")
+
     def status(self):
         _, mark = self.current()
         counts = dict(self.db.execute("SELECT delivered,count(*) FROM outbox GROUP BY delivered"))
@@ -334,6 +359,9 @@ def main():
     sub.add_parser("status")
     inspect = sub.add_parser("inspect", help="read-only backlog and observed HTTP failures")
     inspect.add_argument("--limit", type=int, default=20)
+    gate = sub.add_parser("gate", help="evaluate an explicit local backlog budget without sending events")
+    gate.add_argument("--max-pending", type=int, required=True)
+    gate.add_argument("--max-failed-pending", type=int)
     args = parser.parse_args()
     db = None
     try:
@@ -344,13 +372,15 @@ def main():
             db.initialize(plan)
             result = db.status()
         else:
-            db = Store(args.database, read_only=args.action in ("status", "inspect"))
+            db = Store(args.database, read_only=args.action in ("status", "inspect", "gate"))
             if args.action in ("poll", "backfill"):
                 result = db.poll(args.through, getattr(args, "backfill", None))
             elif args.action == "drain":
                 result = db.drain(int_range(args.limit, 1, 100, "drain limit"))
             elif args.action == "inspect":
                 result = db.inspect(int_range(args.limit, 1, 100, "inspect limit"))
+            elif args.action == "gate":
+                result = db.gate(args.max_pending, args.max_failed_pending)
             else:
                 result = db.status()
         print(json.dumps(result, indent=2, sort_keys=True))
@@ -360,7 +390,7 @@ def main():
     finally:
         if db is not None:
             db.db.close()
-    return 0
+    return 1 if args.action == "gate" and result["status"] == "over_budget" else 0
 
 
 if __name__ == "__main__":
