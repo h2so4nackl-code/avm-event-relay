@@ -13,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "3.0.0"
+VERSION = "5.0.0"
 PUBLIC = "https://shellnet.ackinacki.org/graphql"
 HEX = re.compile(r"[0-9a-f]{64}")
 LABEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}")
@@ -308,10 +308,12 @@ class Store:
         finally:
             self.db.execute("ROLLBACK")
 
-    def gate(self, max_pending, max_failed):
+    def gate(self, max_pending, max_failed, max_pending_bytes=None):
         max_pending = int_range(max_pending, 0, 2**31-1, "pending budget")
         if max_failed is not None:
             max_failed = int_range(max_failed, 0, 2**31-1, "failed pending budget")
+        if max_pending_bytes is not None:
+            max_pending_bytes = int_range(max_pending_bytes, 0, 2**63-1, "pending byte budget")
         self.db.execute("BEGIN")
         try:
             status = self.status()
@@ -325,8 +327,18 @@ class Store:
                 breached.append("max_pending")
             if max_failed is not None and failed > max_failed:
                 breached.append("max_failed_pending")
-            return {"schema":1, **status, "pending_with_recorded_http_failures":failed,
-                    "limits":{"max_pending":max_pending,"max_failed_pending":max_failed},
+            sized = {}
+            limits = {"max_pending": max_pending, "max_failed_pending": max_failed}
+            if max_pending_bytes is not None:
+                size = self.db.execute(
+                    "SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM outbox WHERE delivered=0"
+                ).fetchone()[0]
+                sized["pending_payload_bytes"] = size
+                limits["max_pending_bytes"] = max_pending_bytes
+                if size > max_pending_bytes:
+                    breached.append("max_pending_bytes")
+            return {"schema":1, **status, **sized, "pending_with_recorded_http_failures":failed,
+                    "limits":limits,
                     "status":"over_budget" if breached else "within_budget",
                     "breached":breached,
                     "scope":"local outbox only; unrecorded attempts and receiver state unknown"}
@@ -362,6 +374,7 @@ def main():
     gate = sub.add_parser("gate", help="evaluate an explicit local backlog budget without sending events")
     gate.add_argument("--max-pending", type=int, required=True)
     gate.add_argument("--max-failed-pending", type=int)
+    gate.add_argument("--max-pending-bytes", type=int)
     args = parser.parse_args()
     db = None
     try:
@@ -380,7 +393,7 @@ def main():
             elif args.action == "inspect":
                 result = db.inspect(int_range(args.limit, 1, 100, "inspect limit"))
             elif args.action == "gate":
-                result = db.gate(args.max_pending, args.max_failed_pending)
+                result = db.gate(args.max_pending, args.max_failed_pending, args.max_pending_bytes)
             else:
                 result = db.status()
         print(json.dumps(result, indent=2, sort_keys=True))

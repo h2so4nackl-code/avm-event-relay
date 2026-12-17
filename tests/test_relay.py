@@ -120,6 +120,20 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.cli(*opts)["pending_with_recorded_http_failures"],0)
         self.assertIn("invalid pending budget",self.cli("gate","--max-pending","-1",status=2))
 
+    def test_gate_payload_byte_budget_is_optional_and_excludes_delivered(self):
+        self.start()
+        self.h.events=[event(1,105)]
+        self.cli("poll","--through","110")
+        opts=["gate","--max-pending","1"]
+        self.assertNotIn("pending_payload_bytes", self.cli(*opts))
+        self.assertGreater(self.cli(*opts,"--max-pending-bytes","100000")["pending_payload_bytes"],0)
+        p=subprocess.run([sys.executable,str(ROOT/"relay.py"),str(self.db),*opts,
+                          "--max-pending-bytes","0"],capture_output=True,text=True,timeout=15)
+        self.assertEqual(p.returncode,1,p.stderr)
+        self.assertEqual(json.loads(p.stdout)["breached"],["max_pending_bytes"])
+        self.cli("drain")
+        self.assertEqual(self.cli(*opts,"--max-pending-bytes","0")["pending_payload_bytes"],0)
+
     def test_inspect_bounds_redacts_and_does_not_connect_or_write(self):
         self.start()
         self.h.events = [event(1,105), event(2,106)]

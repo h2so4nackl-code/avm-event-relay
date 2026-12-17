@@ -1,4 +1,4 @@
-# AVM Event Relay v3.0.0
+# AVM Event Relay v5.0.0
 
 A Python 3.10+ poll/stage/drain utility. It reads AVM events from a Block
 Manager and delivers each event to a loopback HTTP webhook. It needs no
@@ -85,3 +85,8 @@ The test suite uses real loopback HTTP, including a refused request,
 pagination failure, late events, and a hard process exit after a 2xx.
 The public Shellnet read attempted in this environment returned HTTP
 403; live compatibility is not claimed. No external webhook was used.
+
+The optional `gate --max-pending-bytes N` limit counts UTF-8 bytes of pending
+payloads in the same read-only SQLite snapshot. Delivered records, SQLite
+overhead, and unobserved receiver state are excluded. The gate returns an
+over-budget result when the byte limit is exceeded, not when it is equaled.
